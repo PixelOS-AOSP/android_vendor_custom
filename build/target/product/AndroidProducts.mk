@@ -15,7 +15,9 @@
 #
 
 PRODUCT_MAKEFILES := \
+    $(LOCAL_DIR)/custom_cf_phone_x86_64.mk \
     $(LOCAL_DIR)/custom_gsi_arm64.mk
 
 COMMON_LUNCH_CHOICES := \
+    custom_cf_phone_x86_64-userdebug \
     custom_gsi_arm64-userdebug
