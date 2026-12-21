@@ -8,7 +8,6 @@ CUSTOM_VERSION_PROP := seventeen
 # so product config stays stable across builds and avoids Soong/Kati regeneration.
 PRODUCT_PRODUCT_PROPERTIES += \
     ro.custom.build.date={CUSTOM_BUILD_DATE} \
-    ro.custom.device=$(CUSTOM_BUILD) \
     ro.custom.version=PixelOS_$(CUSTOM_VERSION)-{CUSTOM_BUILD_DATE} \
     net.pixelos.version=$(CUSTOM_VERSION_PROP)
 
