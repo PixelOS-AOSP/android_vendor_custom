@@ -1,10 +1,12 @@
-WITH_GMS := true
+WITH_GMS ?= true
 
 # Pixel Clocks
 $(call inherit-product, vendor/pixel/clocks/products/clocks.mk)
 
 # Pixel GMS
+ifeq ($(WITH_GMS),true)
 $(call inherit-product, vendor/pixel/gms/products/gms.mk)
+endif
 
 # Pixel GSans
 $(call inherit-product, vendor/pixel/gsans/products/gsans.mk)
