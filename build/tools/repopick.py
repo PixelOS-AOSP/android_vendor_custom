@@ -466,6 +466,10 @@ def main():
         parser.print_help()
         sys.exit(1)
 
+    if not reviews:
+        sys.stderr.write("ERROR: No changes found\n")
+        sys.exit(1)
+
     # make list of things to actually merge
     mergables = defaultdict(list)
 
@@ -489,8 +493,13 @@ def main():
 
         review = next((x for x in reviews if x["number"] == change), None)
         if review is None:
-            print("Change %d not found, skipping" % change)
-            continue
+            sys.stderr.write("ERROR: Change %d not found\n" % change)
+            sys.exit(1)
+
+        # Topics can keep abandoned changes, but one requested by number is needed
+        if review["status"] == "ABANDONED" and args.change_number and not args.force:
+            sys.stderr.write("ERROR: Change %d is abandoned\n" % change)
+            sys.exit(1)
 
         # Check if change is open and exit if it's not, unless -f is specified
         if is_closed(review["status"]) and not args.force:
@@ -636,8 +645,14 @@ def main():
             for item in per_path_mergables:
                 apply_change(args, item)
 
-        for per_path_mergables in mergables.values():
+        picks = [
             e.submit(bulk_pick_change, per_path_mergables)
+            for per_path_mergables in mergables.values()
+        ]
+
+    # A failed pick exits only its own thread, result() raises it here
+    for pick in picks:
+        pick.result()
 
 
 def do_git_fetch_pull(args, item):
