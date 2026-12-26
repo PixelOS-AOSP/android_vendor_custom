@@ -31,14 +31,8 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from functools import cmp_to_key, partial
+from functools import partial
 from xml.etree import ElementTree
-
-
-# cmp() is not available in Python 3, define it manually
-# See https://docs.python.org/3.0/whatsnew/3.0.html#ordering-comparisons
-def cmp(a, b):
-    return (a > b) - (a < b)
 
 
 # Verifies whether pathA is a subdirectory (or the same) as pathB
@@ -188,6 +182,32 @@ def fetch_query(remote_url, query):
         raise Exception(
             "Gerrit URL should be in the form http[s]://hostname/ or ssh://[user@]host[:port]"
         )
+
+
+def sort_reviews(reviews):
+    """Sort reviews by number, but always put a change after the ones it is based on"""
+    # Include all patch sets, a change may still be based on an old one of its parent
+    review_by_revision = {rev: r for r in reviews for rev in r["revisions"]}
+
+    sorted_reviews = []
+    added = set()
+    for review in sorted(reviews, key=lambda r: r["number"]):
+        # Follow the parents until reaching one that is already sorted or not part of reviews
+        chain = []
+        while review and review["number"] not in added:
+            added.add(review["number"])
+            chain.append(review)
+            commit = review["revisions"][review["current_revision"]]["commit"]
+            review = next(
+                (
+                    review_by_revision[parent["commit"]]
+                    for parent in commit["parents"]
+                    if parent["commit"] in review_by_revision
+                ),
+                None,
+            )
+        sorted_reviews.extend(reversed(chain))
+    return sorted_reviews
 
 
 def is_closed(status):
@@ -476,38 +496,16 @@ def main():
         revision = revision.split("refs/heads/")[-1]
         project_name_to_data[name][revision] = path
 
-    def cmp_reviews(review_a, review_b):
-        current_a = review_a["current_revision"]
-        parents_a = [
-            r["commit"] for r in review_a["revisions"][current_a]["commit"]["parents"]
-        ]
-        current_b = review_b["current_revision"]
-        parents_b = [
-            r["commit"] for r in review_b["revisions"][current_b]["commit"]["parents"]
-        ]
-        if current_a in parents_b:
-            return -1
-        elif current_b in parents_a:
-            return 1
-        else:
-            return cmp(review_a["number"], review_b["number"])
-
     # get data on requested changes
     if args.topic:
         reviews = fetch_query(args.gerrit, "topic:{0}".format(args.topic))
-        change_numbers = [
-            str(r["number"]) for r in sorted(reviews, key=cmp_to_key(cmp_reviews))
-        ]
+        change_numbers = [str(r["number"]) for r in sort_reviews(reviews)]
     elif args.hashtag:
         reviews = fetch_query(args.gerrit, "hashtag:{0}".format(args.hashtag))
-        change_numbers = [
-            str(r["number"]) for r in sorted(reviews, key=cmp_to_key(cmp_reviews))
-        ]
+        change_numbers = [str(r["number"]) for r in sort_reviews(reviews)]
     elif args.query:
         reviews = fetch_query(args.gerrit, args.query)
-        change_numbers = [
-            str(r["number"]) for r in sorted(reviews, key=cmp_to_key(cmp_reviews))
-        ]
+        change_numbers = [str(r["number"]) for r in sort_reviews(reviews)]
     elif args.change_number:
         change_url_re = re.compile(r"https?://.+?/([0-9]+(?:/[0-9]+)?)/?")
         change_numbers = []
