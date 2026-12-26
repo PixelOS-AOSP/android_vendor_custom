@@ -203,6 +203,68 @@ def is_pixelos_gerrit(remote_url):
     return p.hostname == "review.pixelos.net"
 
 
+# Top level namespaces of AOSP project names, anything else is a GitHub organization
+AOSP_NAMESPACES = ("device", "kernel", "toolchain", "tools", "trusty")
+
+
+def get_repo_key(project):
+    """Reduce a project name to the part that is shared between organizations
+    LineageOS/android_frameworks_base, PixelOS-AOSP/android_frameworks_base and
+    platform/frameworks/base all become frameworks_base
+    """
+    namespace, _, name = project.partition("/")
+    if namespace == "platform":
+        return name.replace("/", "_")
+    if namespace in AOSP_NAMESPACES:
+        return project.replace("/", "_")
+    return re.sub(r"^(android|proprietary)_", "", project.split("/")[-1])
+
+
+def get_branch_variant(branch):
+    """Return the part of a branch name that does not depend on the ROM version
+    lineage-24.0-caf-sm8550 and seventeen-qpr2-caf-sm8550 both become caf-sm8550
+    """
+    match = re.search(r"(?:^|-)((?:caf|legacy)(?:-.+)?)$", branch)
+    return match.group(1) if match else ""
+
+
+def find_repos_on_disk(repo_key, parent=""):
+    """Find git repos whose path, with / replaced by _, is the given key"""
+    paths = []
+    for entry in os.scandir(parent or "."):
+        path = os.path.join(parent, entry.name)
+        if entry.name == repo_key:
+            if os.path.exists(os.path.join(path, ".git")):
+                paths.append(path)
+        elif repo_key.startswith(entry.name + "_") and entry.is_dir():
+            paths.extend(find_repos_on_disk(repo_key[len(entry.name) + 1 :], path))
+    return paths
+
+
+def guess_project_paths(project, branch, project_name_to_data):
+    """Guess where a project is checked out using only its name and branch
+    Returns the matching paths and all the paths that were considered. The guess
+    is only safe to use if there is exactly one match.
+    """
+    repo_key = get_repo_key(project)
+    variant = get_branch_variant(branch)
+
+    # Same repo from another organization, use the branch to tell apart multiple checkouts
+    checkouts = [
+        (local_branch, path)
+        for name, data in project_name_to_data.items()
+        if get_repo_key(name) == repo_key
+        for local_branch, path in data.items()
+    ]
+    if checkouts:
+        matches = [p for b, p in checkouts if get_branch_variant(b) == variant]
+        return matches, [p for _, p in checkouts]
+
+    # The name doesn't tell which variant is checked out here, so don't assume it's the right one
+    paths = find_repos_on_disk(repo_key)
+    return ([] if variant else paths), paths
+
+
 def commit_exists(project_path, revision):
     return (
         subprocess.call(
@@ -400,13 +462,14 @@ def main():
         name = project.get("name")
         # when name and path are equal, "repo manifest" doesn't return a path at all, so fall back to name
         path = project.get("path", name)
-        revision = project.get("upstream")
+        # the revision of the project takes precedence over the one of its remote
+        revision = project.get("upstream") or project.get("revision")
         if revision is None:
             for remote in remotes:
                 if remote.get("name") == project.get("remote"):
                     revision = remote.get("revision")
             if revision is None:
-                revision = project.get("revision", default_revision)
+                revision = default_revision
 
         if name not in project_name_to_data:
             project_name_to_data[name] = {}
@@ -503,6 +566,10 @@ def main():
 
         # Convert the project name to a project path
         #   - check that the project path exists
+        #   - if the manifest doesn't have the project, guess the path from its name
+        guessed_paths, considered_paths = guess_project_paths(
+            review["project"], review["branch"], project_name_to_data
+        )
         if (
             review["project"] in project_name_to_data
             and review["branch"] in project_name_to_data[review["project"]]
@@ -521,6 +588,13 @@ def main():
                     project_path, local_branch, review["branch"]
                 )
             )
+        elif len(guessed_paths) == 1 and os.path.isdir(guessed_paths[0]):
+            project_path = guessed_paths[0]
+            print(
+                "WARNING: No exact match for project {0} ({1}) in the manifest, using {2} based on its name".format(
+                    review["project"], review["branch"], project_path
+                )
+            )
         elif args.ignore_missing:
             print(
                 "WARNING: Skipping {0} since there is no project directory for: {1}\n".format(
@@ -530,14 +604,21 @@ def main():
             continue
         else:
             sys.stderr.write(
-                "ERROR: For {0}, could not determine the project path for project {1}\n".format(
-                    review["number"], review["project"]
+                "ERROR: For {0}, could not determine the project path for project {1} ({2})\n".format(
+                    review["number"], review["project"], review["branch"]
                 )
             )
+            if considered_paths:
+                sys.stderr.write(
+                    "None of these is a clear match, use --path to pick one:\n  {0}\n".format(
+                        "\n  ".join(sorted(considered_paths))
+                    )
+                )
             sys.exit(1)
 
         item = {
             "subject": review["subject"],
+            "project": review["project"],
             "project_path": project_path,
             "branch": review["branch"],
             "change_id": review["change_id"],
@@ -666,11 +747,10 @@ def do_git_fetch_pull(args, item):
             print("Trying to fetch the change from GitHub")
 
         if is_lineage_gerrit(args.gerrit):
-            remote_name = "lineageos"
+            # Use the URL, as most repos here don't have a remote for LineageOS
+            cmd[-2] = "https://github.com/{0}".format(item["project"])
         else:
-            remote_name = "github"
-
-        cmd[-2] = remote_name
+            cmd[-2] = "github"
         if not args.quiet:
             print(cmd)
         result = subprocess.call(cmd, cwd=project_path)
